@@ -47,6 +47,7 @@ class UpdateManager extends ChangeNotifier {
   /// 检查是否有新版本，并顺带探测本地是否已有完整安装包可直接复用。
   Future<UpdateInfo?> check() async {
     info = await _service.check();
+    error = _service.checkFailed ? '暂时无法连接 GitHub 更新服务，请检查网络后重试' : null;
     readyFile = null;
     final current = info;
     if (current != null && _downloadUrl != null) {
@@ -84,6 +85,10 @@ class UpdateManager extends ChangeNotifier {
       await _service.download(
         _downloadUrl!,
         target,
+        expectedSize: _expectedSize,
+        fallbackUrl: Platform.isAndroid
+            ? current.androidApiUrl
+            : current.windowsApiUrl,
         onProgress: (received, total) {
           if (total > 0) {
             progress = received / total;

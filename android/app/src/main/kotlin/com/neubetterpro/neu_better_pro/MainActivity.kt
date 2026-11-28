@@ -31,15 +31,23 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private val notificationPermissionRequestCode = 4201
     private var campusWifi: CampusWifiChannel? = null
+    private var bookingReminder: BookingReminderChannel? = null
+    private var campusCardAlert: CampusCardAlertChannel? = null
 
     /** Flutter 就绪后建立的通道；点击通知时用它向 Dart 回调 openDorm。 */
     private var notificationChannel: MethodChannel? = null
 
     /** 冷启动时应用尚未开始监听，先把「待打开寝室用电」记下来等 Dart 来取。 */
     private var pendingOpenDorm = false
+    private var pendingOpenEcode = false
+    private var ecodeChannel: MethodChannel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Only the separate local test package exposes WebView inspection.
+        if (packageName.endsWith(".bookingtest")) {
+            android.webkit.WebView.setWebContentsDebuggingEnabled(true)
+        }
         ensureElectricityAlertChannel()
         ensurePluginNotifyChannel()
         requestNotificationPermissionIfNeeded()
@@ -47,10 +55,73 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        bookingReminder = BookingReminderChannel(this, flutterEngine.dartExecutor.binaryMessenger)
+        campusCardAlert = CampusCardAlertChannel(this, flutterEngine.dartExecutor.binaryMessenger)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "neu_better/booking_screen").setMethodCallHandler { call, result ->
+            if (call.method == "keepAwake") {
+                if (call.arguments == true) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                result.success(null)
+            } else result.notImplemented()
+        }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "neu_better/payment").setMethodCallHandler { call, result ->
+            if (call.method == "openCampusCardPay") {
+                val target = call.argument<String>("target")
+                val raw = call.argument<String>("url")
+                val uri = raw?.let { Uri.parse(it) }
+                fun aliHttps(u: Uri): Boolean = u.scheme == "https" && u.userInfo == null && (u.port == -1 || u.port == 443) &&
+                    ((u.host == "mapi.alipay.com" && u.path == "/gateway.do") ||
+                     (u.host == "openapi.alipay.com" && u.path == "/gateway.do") || u.host == "mclient.alipay.com")
+                val common = uri != null && uri.userInfo == null && uri.port == -1
+                val wx = common && target == "wechat" && uri!!.scheme == "weixin" && uri.host == "wap" && uri.path == "/pay" && !uri.query.isNullOrEmpty()
+                val nested = uri?.getQueryParameter("url")?.let { Uri.parse(it) }
+                val ali = common && target == "alipay" && uri!!.scheme == "alipays" && uri.host == "platformapi" && uri.path == "/startapp" && nested != null && aliHttps(nested)
+                if (!wx && !ali) {
+                    result.error("invalid_payment_link", "Unsupported payment link", null)
+                    return@setMethodCallHandler
+                }
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
+                        setPackage(if (wx) "com.tencent.mm" else "com.eg.android.AlipayGphone")
+                        addCategory(Intent.CATEGORY_BROWSABLE)
+                    })
+                    result.success(null)
+                } catch (_: Exception) { result.error("payment_app_unavailable", "Unable to open payment app", null) }
+                return@setMethodCallHandler
+            }
+            if (call.method != "openWeChatPay") { result.notImplemented(); return@setMethodCallHandler }
+            val raw = call.arguments as? String
+            val uri = raw?.let { Uri.parse(it) }
+            if (uri == null || uri.scheme != "weixin" || uri.host != "wap" || uri.path != "/pay" || uri.userInfo != null || uri.query.isNullOrEmpty()) {
+                result.error("invalid_payment_link", "Unsupported payment link", null)
+                return@setMethodCallHandler
+            }
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
+                    setPackage("com.tencent.mm")
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                })
+                result.success(null)
+            } catch (_: Exception) { result.error("wechat_unavailable", "Unable to open WeChat", null) }
+        }
+        // Fixed read-only origin: never accepts a caller-provided URL or CAS host.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "neu_better/campus_card").setMethodCallHandler { call, result ->
+            if (call.method != "readServiceCookies" || call.arguments != null) {
+                result.notImplemented()
+            } else {
+                result.success(android.webkit.CookieManager.getInstance().getCookie("https://ecardh5.17wanxiao.com/ecardh5/bootcallback") ?: "")
+            }
+        }
         campusWifi = CampusWifiChannel(this, flutterEngine.dartExecutor.binaryMessenger)
         // 冷启动：若 Activity 由「点击用电提醒通知」拉起，先记下待处理请求，
         // 等 Dart 侧 HomePage 就绪后通过 getPendingOpenDorm 取走。
         handleLaunchIntent(intent)
+        ecodeChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "neu_better/ecode_shortcut").also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                if (call.method == "consume") { val pending = pendingOpenEcode; pendingOpenEcode = false; result.success(pending) }
+                else result.notImplemented()
+            }
+        }
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_NAME)
         notificationChannel = channel
         channel.setMethodCallHandler { call, result ->
@@ -318,6 +389,13 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         // 复用已有 Activity（singleTop）时更新当前 intent，再处理跳转。
         setIntent(intent)
+        bookingReminder?.acceptIntent(intent)
+        campusCardAlert?.acceptIntent(intent)
+        if (intent.getBooleanExtra("openEcode", false)) {
+            pendingOpenEcode = true
+            intent.removeExtra("openEcode")
+            ecodeChannel?.invokeMethod("openEcode", null)
+        }
         val wantsOpenDorm = intent.getBooleanExtra(EXTRA_OPEN_DORM, false)
         if (!wantsOpenDorm) return
         intent.removeExtra(EXTRA_OPEN_DORM)
@@ -335,6 +413,10 @@ class MainActivity : FlutterActivity() {
     /** 处理启动 intent：若带 openDorm extra，记为待处理并清掉 extra 防重复触发。 */
     private fun handleLaunchIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra("openEcode", false)) {
+            pendingOpenEcode = true
+            intent.removeExtra("openEcode")
+        }
         if (intent.getBooleanExtra(EXTRA_OPEN_DORM, false)) {
             pendingOpenDorm = true
             intent.removeExtra(EXTRA_OPEN_DORM)

@@ -1,3 +1,9 @@
+import '../agenda/agenda_store.dart';
+import '../agenda/agenda_models.dart';
+import '../agenda/agenda_grid.dart';
+import '../agenda/agenda_calendar.dart';
+import '../../core/storage/account_scope.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -36,15 +42,22 @@ final timetableOverlayProvider = StateProvider<TimetableOverlay?>(
 /// 主题切换会重挂载根子树，恢复这些状态避免跳回当前周/日视图，
 /// 从而避免「切主题后原本查看那周的考试标签消失」。
 class _TimetableViewState {
-  const _TimetableViewState({this.week, this.day, this.weekView = true});
+  const _TimetableViewState({
+    this.week,
+    this.day,
+    this.weekView = true,
+    this.calendarDate,
+  });
 
   final int? week;
   final int? day;
   final bool weekView;
+  final DateTime? calendarDate;
 }
 
-final timetableViewProvider =
-    StateProvider<_TimetableViewState>((ref) => const _TimetableViewState());
+final timetableViewProvider = StateProvider<_TimetableViewState>(
+  (ref) => const _TimetableViewState(),
+);
 
 const _weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
@@ -55,6 +68,7 @@ List<int> _orderedDaysFor(WeekStart weekStart) {
       ? const [7, 1, 2, 3, 4, 5, 6]
       : const [1, 2, 3, 4, 5, 6, 7];
 }
+
 const _headerHeight = 40.0;
 const _timeGutterWidth = 64.0;
 const _minSlotHeight = 34.0;
@@ -97,8 +111,10 @@ class TimetablePage extends ConsumerStatefulWidget {
     super.key,
     this.compact = false,
     this.mobile = false,
+    this.agendaStore,
   });
 
+  final AgendaStore? agendaStore;
   final bool compact;
 
   /// 手机端专属：竖屏满屏周视图（7 列完整显示、12 节完整显示）。
@@ -118,6 +134,12 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
   /// 展示用数据 = applyOverlay(_officialData, _overlay)。
   TimetableData _data = TimetableData.empty;
   int _week = 1;
+  List<AgendaGridItem> Function(DateTime, int)? _resolvedItems;
+  AgendaTerm? _resolvedTerm;
+  VoidCallback? _addPersonal, _editCalendar;
+  DateTime? _calendarEditBase;
+  DateTime? _calendarDate;
+  WeekStart? _displayWeekStartPreference;
   int _selectedDay = DateTime.now().weekday.clamp(1, 7);
   int _direction = 1;
   bool _weekView = true;
@@ -137,6 +159,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
     final shared = ref.read(timetableDataProvider);
     final sharedOverlay = ref.read(timetableOverlayProvider);
     final savedView = ref.read(timetableViewProvider);
+    _calendarDate = savedView.calendarDate;
     // 周/日视图选择持久化在 settings.json；冷启动与主题重挂载都从设置读取。
     _weekView = ref.read(appSettingsProvider).timetableWeekView;
     if (shared != null) {
@@ -234,6 +257,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
     ref.read(timetableDataProvider.notifier).state = _officialData;
     ref.read(timetableOverlayProvider.notifier).state = _overlay;
     final savedView = ref.read(timetableViewProvider);
+    _calendarDate = savedView.calendarDate;
     setState(() {
       if (resetView) {
         _week =
@@ -274,6 +298,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
       week: _week,
       day: _selectedDay,
       weekView: _weekView,
+      calendarDate: _calendarDate,
     );
   }
 
@@ -298,9 +323,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
 
   /// 备注按「课程名」共享；兼容旧数据里以课程 id 为键的备注。
   String _noteFor(CourseSession session) =>
-      _courseNotes[courseNameKey(session)] ??
-      _courseNotes[session.id] ??
-      '';
+      _courseNotes[courseNameKey(session)] ?? _courseNotes[session.id] ?? '';
 
   Future<void> _openExam(ExamEntry exam) {
     return showCourseDetail(context, exam: exam);
@@ -329,6 +352,12 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
 
   /// 打开空白格：右键/长按先框选该格，再新增一门课程。
   Future<void> _openNewCourse(int day, int period) async {
+    final academicWeek = _academicWeekForDay(day);
+    if (academicWeek == null ||
+        academicWeek < 1 ||
+        academicWeek > _data.totalWeeks) {
+      return;
+    }
     setState(() {
       _selectedCellDay = day;
       _selectedCellPeriod = period;
@@ -342,7 +371,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
       context,
       presetDay: day,
       presetPeriod: period,
-      presetWeek: _week,
+      presetWeek: academicWeek,
       totalWeeks: _data.totalWeeks,
       dayOrder: _orderedDaysFor(ref.read(appSettingsProvider).weekStart),
       weekStartFor: _weekStartFor,
@@ -360,6 +389,12 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
   }
 
   Future<void> _editCourse(CourseSession session) async {
+    final academicWeek = _academicWeekForDay(session.day);
+    if (academicWeek == null ||
+        academicWeek < 1 ||
+        academicWeek > _data.totalWeeks) {
+      return;
+    }
     final isUser = session.id.startsWith('user-');
     final targetKey = isUser ? '' : _targetKeyFor(session);
     final allWeeks = isUser ? {...session.weeks} : _officialWeeksFor(targetKey);
@@ -367,7 +402,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
     final result = await showCourseEditor(
       context,
       editing: session,
-      presetWeek: _week,
+      presetWeek: academicWeek,
       totalWeeks: _data.totalWeeks,
       dayOrder: _orderedDaysFor(ref.read(appSettingsProvider).weekStart),
       weekStartFor: _weekStartFor,
@@ -390,7 +425,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
         ),
       );
     } else {
-      final sourceWeek = result.week ?? _week;
+      final sourceWeek = result.week ?? academicWeek;
       final targetWeek = result.targetWeek ?? sourceWeek;
       _commitOverlay(
         _overlay.modify(
@@ -401,9 +436,8 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
         ),
       );
       if (targetWeek != sourceWeek && mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text('已移动到第 $targetWeek 周')),
-        );
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(SnackBar(content: Text('已移动到第 $targetWeek 周')));
       }
     }
     if (newName != oldName) {
@@ -426,9 +460,15 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
     CourseSession session, {
     required bool allWeeks,
   }) async {
+    final academicWeek = _academicWeekForDay(session.day);
+    if (academicWeek == null ||
+        academicWeek < 1 ||
+        academicWeek > _data.totalWeeks) {
+      return;
+    }
     final message = allWeeks
         ? '删除「${session.name}」的全部安排？'
-        : '仅删除「${session.name}」第 $_week 周的安排？';
+        : '仅删除「${session.name}」第 $academicWeek 周的安排？';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -469,12 +509,12 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
       return;
     }
     if (session.id.startsWith('user-')) {
-      _commitOverlay(_overlay.removeAddedWeek(session.id, _week));
+      _commitOverlay(_overlay.removeAddedWeek(session.id, academicWeek));
       return;
     }
     final targetKey = _targetKeyFor(session);
     _commitOverlay(
-      _overlay.delete(targetKey: targetKey, scope: 'week', week: _week),
+      _overlay.delete(targetKey: targetKey, scope: 'week', week: academicWeek),
     );
   }
 
@@ -550,44 +590,140 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
   int get _nowWeek => _schedule.nowWeek();
 
   /// 「下一节」：当前周里今天还没开始、或本周后续、或下周第一节课。
-  (CourseSession, String)? get _nextSession => _schedule.nextSession(_week);
+  (CourseSession, String)? get _nextSession {
+    if (_resolvedTerm?.monday == null) return _schedule.nextSession(_week);
+    List<CourseSession> ordered(int week) =>
+        _sessionsForDisplayWeek(week)..sort((a, b) {
+          final day = _dayOffset(a.day).compareTo(_dayOffset(b.day));
+          return day != 0 ? day : a.startPeriod.compareTo(b.startPeriod);
+        });
+    final sessions = ordered(_week);
+    final now = DateTime.now();
+    if (_displayWeekFor(now) != _week) {
+      return sessions.isEmpty ? null : (sessions.first, '');
+    }
+    for (final session in sessions) {
+      final date = _dateForDay(_week, session.day)!;
+      final start = date.add(
+        Duration(minutes: PeriodTimes.startMinutes(session.startPeriod)),
+      );
+      if (start.isAfter(now)) return (session, '');
+    }
+    final next = ordered(_week + 1);
+    return next.isEmpty ? null : (next.first, '下');
+  }
 
-  List<CourseSession> get _weekSessions => _schedule.weekSessions(_week);
+  List<CourseSession> get _weekSessions => _sessionsForDisplayWeek(_week);
 
-  List<ExamEntry> _examsForWeek(int week) => _schedule.examsForWeek(week);
+  bool get _sundayFirst =>
+      ref.read(appSettingsProvider).weekStart == WeekStart.sunday;
+
+  // A Sunday-first display needs one final column week for the last academic Sunday.
+  int get _displayTotalWeeks =>
+      _data.totalWeeks +
+      (_sundayFirst && _resolvedTerm?.monday != null ? 1 : 0);
+
+  DateTime? _displayStart(int week) => _resolvedTerm?.monday?.add(
+    Duration(days: (week - 1) * 7 - (_sundayFirst ? 1 : 0)),
+  );
+
+  int _dayOffset(int day) => _sundayFirst ? day % 7 : day - 1;
+
+  DateTime? _dateForDay(int week, int day) =>
+      _displayStart(week)?.add(Duration(days: _dayOffset(day)));
+
+  int? _displayWeekFor(DateTime date) {
+    final first = _displayStart(1);
+    if (first == null) return null;
+    final days = DateTime(
+      date.year,
+      date.month,
+      date.day,
+    ).difference(first).inDays;
+    return (days / 7).floor() + 1;
+  }
+
+  int? _academicWeekForDay(int day) {
+    final date = _dateForDay(_week, day);
+    return date == null ? _week : _resolvedTerm?.weekOn(date);
+  }
+
+  List<CourseSession> _sessionsForDisplayWeek(int week) {
+    if (_resolvedTerm?.monday == null) return _data.forWeek(week);
+    return _data.sessions.where((session) {
+      final date = _dateForDay(week, session.day)!;
+      final academicWeek = _resolvedTerm!.weekOn(date);
+      return academicWeek != null && session.weeks.contains(academicWeek);
+    }).toList();
+  }
+
+  List<ExamEntry> _examsForWeek(int week) {
+    final start = _displayStart(week);
+    if (start == null) return const [];
+    final end = start.add(const Duration(days: 7));
+    return _data.exams
+        .where((exam) => !exam.date.isBefore(start) && exam.date.isBefore(end))
+        .toList();
+  }
+
+  void _syncCalendarDate() {
+    final date = _dateForDay(_week, _selectedDay);
+    if (date != null) _calendarDate = date;
+  }
 
   List<ExamEntry> get _allExams => _schedule.allExams;
 
   List<CourseSession> get _daySessions =>
-      _schedule.daySessions(_selectedDay, _week);
+      _sessionsForDisplayWeek(_week)
+          .where((session) => session.day == _selectedDay)
+          .toList();
 
-  List<ExamEntry> get _dayExams => _schedule.dayExams(_selectedDay, _week);
+  List<ExamEntry> get _dayExams {
+    final date = _dateForDay(_week, _selectedDay);
+    return date == null ? const [] : _data.examsOn(date);
+  }
 
-  DateTime? get _weekStart => _schedule.weekStartFor(_week);
+  DateTime? get _weekStart => _displayStart(_week);
 
-  DateTime? _weekStartFor(int week) => _schedule.weekStartFor(week);
+  // Editor weeks are academic Monday–Sunday weeks, regardless of display order.
+  DateTime? _weekStartFor(int week) =>
+      (_calendarEditBase ?? _resolvedTerm?.monday)?.add(
+        Duration(days: (week - 1) * 7),
+      );
 
-  bool _isWeekToday(int week) => _schedule.isWeekToday(week);
+  void _calendarContext(DateTime date, int week) {
+    _calendarDate = date;
+    _week = _displayWeekFor(date) ?? week;
+    _selectedDay = date.weekday;
+    _calendarEditBase = TimetableData.mondayOf(date)
+        .subtract(Duration(days: (week - 1) * 7));
+  }
+
+  bool _isWeekToday(int week) => _displayWeekFor(DateTime.now()) == week;
 
   void _changeWeek(int value) {
-    final next = value.clamp(1, _data.totalWeeks);
+    final next = value.clamp(1, _displayTotalWeeks);
     if (next == _week) return;
     setState(() {
       _direction = next > _week ? 1 : -1;
       _week = next;
+      _syncCalendarDate();
     });
     _persistView();
   }
 
   /// 回到今天：周视图回到当前教学周；日视图还要把选中的星期切回今天。
   void _goToday() {
-    final todayWeek = _nowWeek;
+    final todayWeek =
+        _displayWeekFor(DateTime.now())?.clamp(1, _displayTotalWeeks) ??
+        _nowWeek;
     setState(() {
       if (todayWeek != _week) {
         _direction = todayWeek > _week ? 1 : -1;
         _week = todayWeek;
       }
       _selectedDay = DateTime.now().weekday.clamp(1, 7);
+      _syncCalendarDate();
     });
     _persistView();
   }
@@ -615,7 +751,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
     if (nextIndex >= 0 && nextIndex < days.length) {
       setState(() => _selectedDay = days[nextIndex]);
     } else if (velocity < 0) {
-      if (_week >= _data.totalWeeks) return;
+      if (_week >= _displayTotalWeeks) return;
       setState(() {
         _week += 1;
         _selectedDay = days.first;
@@ -627,6 +763,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
         _selectedDay = days.last;
       });
     }
+    _syncCalendarDate();
     _persistView();
   }
 
@@ -637,7 +774,9 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
     if (result == null || !mounted) return;
     // 手动同步若本次没拿到考试（接口偶发失败），沿用页面已有考试，避免“考试消失”。
     var imported = result;
-    if (imported.exams.isEmpty && _data.exams.isNotEmpty) {
+    if (imported.termName == _data.termName &&
+        imported.exams.isEmpty &&
+        _data.exams.isNotEmpty) {
       imported = TimetableData(
         termName: imported.termName,
         totalWeeks: imported.totalWeeks,
@@ -656,6 +795,81 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
 
   @override
   Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Expanded(
+          child: AgendaCalendar(
+            key: ValueKey('calendar:${AccountScope.id}:$_weekView'),
+            data: _data,
+            store: widget.agendaStore,
+            teachingDate: () => _calendarDate,
+            teachingWeekBuilder: (term, items, add, calendar) {
+              _resolvedTerm = term;
+              final preference = ref.read(appSettingsProvider).weekStart;
+              if (_displayWeekStartPreference != preference &&
+                  _calendarDate != null) {
+                _week = (_displayWeekFor(_calendarDate!) ?? _week).clamp(
+                  1,
+                  _displayTotalWeeks,
+                );
+                _selectedDay = _calendarDate!.weekday;
+              }
+              _displayWeekStartPreference = preference;
+              _resolvedItems = items;
+              _addPersonal = add;
+              _editCalendar = calendar;
+              _calendarEditBase = term?.monday;
+              _syncCalendarDate();
+              return _buildLegacy(context);
+            },
+            initialDate:
+                _calendarDate ??
+                _data.termStartDate?.add(
+                  Duration(days: (_week - 1) * 7 + _selectedDay - 1),
+                ),
+            initialDay: !_weekView,
+            onDateChanged: (date) {
+              _calendarDate = date;
+              _selectedDay = date.weekday;
+              final week = _displayWeekFor(date);
+              if (week != null && week >= 1 && week <= _displayTotalWeeks) {
+                _week = week;
+              }
+              _persistView();
+            },
+            onDayViewChanged: (day) {
+              _weekView = !day;
+              ref.read(appSettingsProvider.notifier).setTimetableWeekView(!day);
+              _persistView();
+            },
+            sundayFirst:
+                ref.watch(appSettingsProvider).weekStart == WeekStart.sunday,
+            onOpenCourse: (course, date, week) {
+              _calendarContext(date, week);
+              _openCourse(course);
+            },
+            onEditCourse: (course, date, week) {
+              _calendarContext(date, week);
+              _editCourse(course);
+            },
+            onOpenUndatedCourse: (course, week) {
+              _calendarEditBase = null;
+              _week = week;
+              _openCourse(course);
+            },
+            onOpenExam: _openExam,
+            onNewCourse: (date, period, week) {
+              _calendarContext(date, week);
+              _openNewCourse(date.weekday, period);
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ignore: unused_element
+  Widget _buildLegacy(BuildContext context) {
     final days = _orderedDaysFor(ref.watch(appSettingsProvider).weekStart);
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -828,13 +1042,21 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
     bool dense = false,
     required List<int> days,
   }) {
-    if (_data.sessions.isEmpty) return _buildEmptyTimetable();
-    final pager = _WeekPager(
+    final weekGrid = _WeekPager(
       week: _week,
       direction: _direction,
       pageBuilder: (week) => _WeekGrid(
-        weekStart: _weekStartFor(week),
-        sessions: _data.forWeek(week),
+        weekStart: _displayStart(week),
+        personalItems: _resolvedTerm?.monday == null
+            ? const []
+            : _resolvedItems!(_displayStart(week)!, 7)
+                  .where(
+                    (item) =>
+                        !item.id.startsWith('course:') &&
+                        !item.id.startsWith('exam:'),
+                  )
+                  .toList(),
+        sessions: _sessionsForDisplayWeek(week),
         exams: _examsForWeek(week),
         today: _isWeekToday(week),
         onWeekDrag: _onWeekDrag,
@@ -851,6 +1073,24 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
         selectedDay: _selectedCellDay,
         selectedPeriod: _selectedCellPeriod,
       ),
+    );
+    final monday = _displayStart(_week);
+    final hasPersonal =
+        monday != null &&
+        (_resolvedItems
+                ?.call(monday, 7)
+                .any(
+                  (item) =>
+                      !item.id.startsWith('course:') &&
+                      !item.id.startsWith('exam:'),
+                ) ??
+            false);
+    final pager = Stack(
+      children: [
+        weekGrid,
+        if (_data.sessions.isEmpty && _allExams.isEmpty && !hasPersonal)
+          Positioned.fill(child: IgnorePointer(child: _buildEmptyTimetable())),
+      ],
     );
     if (!widget.compact || fitWidth) return pager;
     // 窄窗口也保留完整的周视图；宽度不够时允许横向滚动，
@@ -885,7 +1125,10 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
           notedCourseIds: _courseNotes.keys.toSet(),
           onOpenCourseLongPress: _openCourse,
           onDayChanged: (day) {
-            setState(() => _selectedDay = day);
+            setState(() {
+              _selectedDay = day;
+              _syncCalendarDate();
+            });
             _persistView();
           },
         ),
@@ -915,11 +1158,8 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
       children: [
         Text(
           '我的课表',
-          style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-            fontSize: 24,
-            height: 1.2,
-            letterSpacing: -0.3,
-          ),
+          style: Theme.of(context).textTheme.headlineSmall
+              ?.copyWith(fontSize: 24, height: 1.2, letterSpacing: -0.3),
         ),
         const SizedBox(height: 5),
         Text(
@@ -940,9 +1180,10 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
       runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
+        _calendarMenu(),
         _WeekStepper(
           week: _week,
-          totalWeeks: _data.totalWeeks,
+          totalWeeks: _displayTotalWeeks,
           onChanged: _changeWeek,
         ),
         OutlinedButton.icon(
@@ -961,9 +1202,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
           weekView: _weekView,
           onChanged: (value) {
             setState(() => _weekView = value);
-            ref
-                .read(appSettingsProvider.notifier)
-                .setTimetableWeekView(value);
+            ref.read(appSettingsProvider.notifier).setTimetableWeekView(value);
             _persistView();
           },
         ),
@@ -980,17 +1219,70 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
       ],
     );
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
-        Expanded(child: title),
-        controls,
-      ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 900) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [title, const SizedBox(height: 12), controls],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(child: title),
+            const SizedBox(width: 16),
+            Flexible(flex: 3, child: controls),
+          ],
+        );
+      },
     );
   }
 
   /// 手机端头部：第一行「学期 + 文字「同步」按钮」（不显示「我的课表」），
   /// 第二行把周切换 / 今天 / 周-日视图切换压到同一行。
+  Widget _calendarMenu() => PopupMenuButton<String>(
+    tooltip: '日程与教学日历',
+    icon: const Icon(Icons.more_horiz, size: 20),
+    onSelected: (value) {
+      if (value == 'add') _addPersonal?.call();
+      if (value == 'calendar') _editCalendar?.call();
+      if (value == 'dates') {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => Scaffold(
+              appBar: AppBar(title: const Text('日期日历')),
+              body: AgendaCalendar(
+                data: _data,
+                store: widget.agendaStore,
+                initialDate: _calendarDate,
+                initialDay: true,
+                onOpenCourse: (c, d, w) {
+                  _calendarContext(d, w);
+                  _openCourse(c);
+                },
+                onEditCourse: (c, d, w) {
+                  _calendarContext(d, w);
+                  _editCourse(c);
+                },
+                onNewCourse: (d, p, w) {
+                  _calendarContext(d, w);
+                  _openNewCourse(d.weekday, p);
+                },
+                onOpenExam: _openExam,
+              ),
+            ),
+          ),
+        );
+      }
+    },
+    itemBuilder: (_) => const [
+      PopupMenuItem(value: 'add', child: Text('添加个人日程')),
+      PopupMenuItem(value: 'calendar', child: Text('设置教学日历')),
+      PopupMenuItem(value: 'dates', child: Text('日期日历')),
+    ],
+  );
+
   Widget _buildCompactHeader(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1009,6 +1301,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                 ),
               ),
             ),
+            _calendarMenu(),
             const SizedBox(width: 8),
             OutlinedButton.icon(
               onPressed: _syncTimetable,
@@ -1032,49 +1325,54 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
           ],
         ),
         const SizedBox(height: 10),
-        Row(
-          children: [
-            _WeekStepper(
-              week: _week,
-              totalWeeks: _data.totalWeeks,
-              onChanged: _changeWeek,
-              dense: true,
-            ),
-            const SizedBox(width: 6),
-            OutlinedButton(
-              onPressed: _goToday,
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppColors.ink,
-                side: BorderSide(color: AppColors.line),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                minimumSize: const Size(0, 34),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                textStyle: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                ),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _WeekStepper(
+                week: _week,
+                totalWeeks: _displayTotalWeeks,
+                onChanged: _changeWeek,
+                dense: true,
               ),
-              child: const Text('今天'),
-            ),
-            const Spacer(),
-            _ViewToggle(
-              weekView: _weekView,
-              onChanged: (value) {
-            setState(() => _weekView = value);
-            ref
-                .read(appSettingsProvider.notifier)
-                .setTimetableWeekView(value);
-            _persistView();
-          },
-              dense: true,
-            ),
-          ],
+              const SizedBox(width: 6),
+              OutlinedButton(
+                onPressed: _goToday,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.ink,
+                  side: BorderSide(color: AppColors.line),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  minimumSize: const Size(0, 34),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  textStyle: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                child: const Text('今天'),
+              ),
+              const SizedBox(width: 6),
+              _ViewToggle(
+                weekView: _weekView,
+                onChanged: (value) {
+                  setState(() => _weekView = value);
+                  ref
+                      .read(appSettingsProvider.notifier)
+                      .setTimetableWeekView(value);
+                  _persistView();
+                },
+                dense: true,
+              ),
+            ],
+          ),
         ),
       ],
     );

@@ -1,6 +1,6 @@
 # NEU Better 首页插件目录
 
-本目录存放「首页插件化 V1」的插件目录与说明。App 的卡片库从 dev 分支的
+本目录存放「首页插件化 V1」的插件目录与说明。App 的卡片库从本 fork（1689946817/NEU-Better）的 master 分支的
 `plugins/index.json` 拉取目录（失败走 ghfast.top / gh-proxy.com 镜像，并缓存到
 本地 `plugins_catalog.json`）。插件页由 App 用**原生 DSL 渲染，不使用 WebView**。
 

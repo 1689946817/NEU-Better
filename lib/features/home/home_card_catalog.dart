@@ -49,6 +49,19 @@ const List<HomeCardInfo> homeCardCatalog = <HomeCardInfo>[
     description: '东大校刊 · 号外',
     icon: Icons.newspaper_rounded,
   ),
+  HomeCardInfo(
+    id: 'badminton',
+    name: '羽毛球预约',
+    description: '南湖羽毛球馆 · 我的预约',
+    icon: Icons.sports_tennis,
+  ),
+
+  HomeCardInfo(
+    id: 'shuttle',
+    name: '班车预约',
+    description: '南湖 / 浑南学生班车 · 我的预约',
+    icon: Icons.directions_bus_outlined,
+  ),
 ];
 
 /// 按 id 取内置卡片信息；未知 id 返回 null。

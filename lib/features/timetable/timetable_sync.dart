@@ -37,22 +37,27 @@ abstract final class TimetableSyncService {
         // 1) 先用保存的账号密码重新登录：考试接口部署在部分后端节点上，
         //    少数会话会命中没有该接口的节点而返回 404。重新登录会换到新节点，
         //    多试几次基本都能拿到考试，保证「能读到课表就能读到考试」。
-        final recovered = await _recoverWithCredentials(
-          session,
-        ).timeout(const Duration(seconds: 12), onTimeout: () => null);
+        final recovered = await _recoverWithCredentials(session)
+            .timeout(const Duration(seconds: 12), onTimeout: () => null);
         if (recovered != null) {
           data = recovered;
         } else {
           // 2) 实在拿不到就保留上一次缓存的考试，绝不清空。
           final previous = await const TimetableStore().read();
-          if (previous != null && previous.exams.isNotEmpty) {
+          if (previous != null &&
+              previous.termName == data.termName &&
+              previous.exams.isNotEmpty) {
             data = TimetableData(
               termName: data.termName,
               totalWeeks: data.totalWeeks,
               sessions: data.sessions,
               isSample: data.isSample,
               currentWeek: data.currentWeek,
-              termStartDate: data.termStartDate ?? previous.termStartDate,
+              termStartDate:
+                  data.termStartDate ??
+                  (data.termName == previous.termName
+                      ? previous.termStartDate
+                      : null),
               exams: previous.exams,
             );
           }
@@ -75,9 +80,10 @@ abstract final class TimetableSyncService {
   ) async {
     SavedCredentials? saved;
     try {
-      saved = await const SecureCredentialStore()
-          .read()
-          .timeout(const Duration(seconds: 3), onTimeout: () => null);
+      saved = await const SecureCredentialStore().read().timeout(
+        const Duration(seconds: 3),
+        onTimeout: () => null,
+      );
     } catch (error) {
       debugPrint('[timetable] exam recovery: credential read failed $error');
       return null;
@@ -91,11 +97,7 @@ abstract final class TimetableSyncService {
     for (var attempt = 1; attempt <= 2; attempt++) {
       try {
         final raw = await YjsTimetableClient()
-            .fetch(
-              username: saved.username,
-              password: password,
-              term: '20261',
-            )
+            .fetch(username: saved.username, password: password, term: '20261')
             .timeout(const Duration(seconds: 12));
         final data = parseEnvelope(raw);
         if (data != null && data.exams.isNotEmpty) {

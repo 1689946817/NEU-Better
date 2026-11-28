@@ -9,13 +9,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 
 import '../storage/account_scope.dart';
+import '../release_config.dart';
 import 'campus_network_plugin.dart';
 import 'plugin_models.dart';
 import 'plugin_registry.dart';
 
 /// 插件目录 / 安装包读写的业务层。
 ///
-/// - 目录：远程 `plugins/index.json`（dev 分支 raw，失败走镜像），成功缓存
+/// - 目录：远程 `plugins/index.json`（fork master 分支 raw，失败走镜像），成功缓存
 ///   `plugins_catalog.json`。
 /// - 安装：写 `plugin_<id>.json` + 登记 `plugins.json`；卸载反之。
 class PluginService {
@@ -36,11 +37,11 @@ class PluginService {
 
   PluginRegistry get registry => _registry;
 
-  /// 插件目录地址：优先 GitHub raw dev 分支，失败依次尝试镜像。
+  /// 插件目录地址：优先 fork 的 GitHub raw master 分支，失败依次尝试镜像。
   static const List<String> catalogUrls = <String>[
-    'https://raw.githubusercontent.com/YYiLiC9/NEU-Better/dev/plugins/index.json',
-    'https://ghfast.top/https://raw.githubusercontent.com/YYiLiC9/NEU-Better/dev/plugins/index.json',
-    'https://gh-proxy.com/https://raw.githubusercontent.com/YYiLiC9/NEU-Better/dev/plugins/index.json',
+    ReleaseConfig.pluginCatalog,
+    'https://ghfast.top/${ReleaseConfig.pluginCatalog}',
+    'https://gh-proxy.com/${ReleaseConfig.pluginCatalog}',
   ];
 
   static const int _maxCatalogBytes = 2 * 1024 * 1024;
@@ -58,9 +59,9 @@ class PluginService {
     if (_cacheCandidates != null) return _cacheCandidates;
     if (_candidates != null) {
       final dir = _candidates.first.parent.path;
-      return <File>[File('$dir${Platform.pathSeparator}plugins_catalog.json')];
+      return <File>[File('$dir${Platform.pathSeparator}${ReleaseConfig.pluginCacheFile}')];
     }
-    return AccountScope.scopedFiles('plugins_catalog.json');
+    return AccountScope.scopedFiles(ReleaseConfig.pluginCacheFile);
   }
 
   List<File> _pluginFiles(String id) => _candidates != null

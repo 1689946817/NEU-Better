@@ -189,8 +189,19 @@ class _NotificationSettingsContentState
         '个人门户消息中心的新通知',
         Icons.notifications_none_rounded,
       ),
+      const _SourceItem(
+        'campus_card',
+        '校园卡余额提醒',
+        '可消费余额低于提醒线时提醒',
+        Icons.credit_card_outlined,
+      ),
       const _SourceItem('dorm', '寝室用电提醒', '电量低于提醒线时提醒', Icons.bolt_outlined),
-      const _SourceItem('mail', '新邮件提醒', '收件箱有新邮件时提醒', Icons.mail_outline_rounded),
+      const _SourceItem(
+        'mail',
+        '新邮件提醒',
+        '收件箱有新邮件时提醒',
+        Icons.mail_outline_rounded,
+      ),
       for (final key in settings.notifySources.keys)
         if (key.startsWith('plugin:')) _pluginSource(key),
     ];
@@ -237,11 +248,7 @@ class _NotificationSettingsContentState
                             ),
                           ),
                         )
-                      : Icon(
-                          sources[i].icon,
-                          size: 19,
-                          color: AppColors.muted,
-                        ),
+                      : Icon(sources[i].icon, size: 19, color: AppColors.muted),
                   title: Text(
                     sources[i].title,
                     style: TextStyle(
@@ -254,8 +261,10 @@ class _NotificationSettingsContentState
                     sources[i].subtitle,
                     style: TextStyle(fontSize: 11, color: AppColors.muted),
                   ),
-                  contentPadding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 2,
+                  ),
                 ),
               ],
             ],
@@ -272,7 +281,13 @@ class _NotificationSettingsContentState
 }
 
 class _SourceItem {
-  const _SourceItem(this.key, this.title, this.subtitle, this.icon, {this.badge});
+  const _SourceItem(
+    this.key,
+    this.title,
+    this.subtitle,
+    this.icon, {
+    this.badge,
+  });
 
   final String key;
   final String title;

@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
+import '../release_config.dart';
+
 /// 一次可用的更新信息（来自 GitHub Release）。
 class UpdateInfo {
   const UpdateInfo({
@@ -13,6 +15,8 @@ class UpdateInfo {
     required this.pageUrl,
     this.windowsUrl,
     this.androidUrl,
+    this.androidApiUrl,
+    this.windowsApiUrl,
     this.windowsSize,
     this.androidSize,
   });
@@ -30,6 +34,7 @@ class UpdateInfo {
 
   /// Android 安装包（apk）下载地址；无则 null。
   final String? androidUrl;
+  final String? androidApiUrl, windowsApiUrl;
 
   /// 安装包字节大小（用于校验已下载文件是否完整）；未知为 null。
   final int? windowsSize;
@@ -53,14 +58,13 @@ class UpdateInfo {
     return File('$base$sep$name');
   }
 
-  /// 判断本地安装包是否完整可用：[expected] 已知时按字节数比对，否则宽松
-  /// 校验为「足够大且是 ZIP/APK（PK 开头）」。
+  /// 校验安装包长度和 ZIP/APK 文件头，拒绝被缓存的错误网页。
   static bool isCompletePackage(File file, int? expected) {
     try {
       if (!file.existsSync()) return false;
       final length = file.lengthSync();
       if (expected != null && expected > 0) {
-        return length == expected;
+        if (length != expected) return false;
       }
       if (length < 1024 * 1024) return false;
       final raf = file.openSync();
@@ -77,7 +81,7 @@ class UpdateInfo {
 ///
 /// 仓库公开，走 GitHub REST API（未认证限流约 60 次/小时，足够启动时检查）。
 class UpdateService {
-  UpdateService({Dio? dio})
+  UpdateService({Dio? dio, this.downloadDio})
     : _dio =
           dio ??
           Dio(
@@ -94,14 +98,17 @@ class UpdateService {
           );
 
   final Dio _dio;
+  final Dio? downloadDio;
+  bool checkFailed = false;
 
-  static const String repo = 'YYiLiC9/NEU-Better';
+  static const String repo = ReleaseConfig.repository;
 
   /// 当前应用版本（与 pubspec 的 version 保持一致，发布新版本时同步更新）。
-  static const String currentVersion = '0.3.1';
+  static const String currentVersion = ReleaseConfig.version;
 
   /// 返回比当前版本更新的 Release；已是最新或网络异常时返回 null。
   Future<UpdateInfo?> check() async {
+    checkFailed = false;
     for (final url in _githubCandidates(
       'https://api.github.com/repos/$repo/releases/latest',
     )) {
@@ -117,9 +124,15 @@ class UpdateService {
         if (compareVersions(info.version, currentVersion) <= 0) return null;
         return info;
       } catch (error) {
+        if (url.startsWith('https://api.github.com/') &&
+            error is DioException &&
+            error.response?.statusCode == 404) {
+          return null;
+        }
         debugPrint('[update] check failed at $url: $error');
       }
     }
+    checkFailed = true;
     return null;
   }
 
@@ -138,24 +151,31 @@ class UpdateService {
     String url,
     File target, {
     void Function(int received, int total)? onProgress,
+    String? fallbackUrl,
+    int? expectedSize,
   }) async {
-    final dio = Dio(
-      BaseOptions(
-        connectTimeout: const Duration(seconds: 20),
-        receiveTimeout: const Duration(minutes: 10),
-        headers: {'User-Agent': 'NEU-Better-Updater'},
-      ),
-    );
+    final dio =
+        downloadDio ??
+        Dio(
+          BaseOptions(
+            connectTimeout: const Duration(seconds: 20),
+            receiveTimeout: const Duration(minutes: 10),
+            headers: {'User-Agent': 'NEU-Better-Updater'},
+          ),
+        );
     await target.parent.create(recursive: true);
     Object? lastError;
-    for (final candidate in _githubCandidates(url)) {
+    final candidates = [url, ?fallbackUrl, ..._githubCandidates(url).skip(1)];
+    for (final candidate in candidates) {
       try {
         await dio.download(
           candidate,
           target.path,
           onReceiveProgress: onProgress,
+          options: Options(headers: {'Accept': 'application/octet-stream'}),
         );
-        if (await target.exists() && await target.length() > 0) return;
+        if (UpdateInfo.isCompletePackage(target, expectedSize)) return;
+        lastError = const FormatException('下载结果不是完整安装包，已尝试其他下载入口');
       } catch (error) {
         lastError = error;
         debugPrint('[update] download failed at $candidate: $error');
@@ -178,6 +198,7 @@ abstract final class UpdateInfoParser {
     final assets = release['assets'];
     String? windowsUrl;
     String? androidUrl;
+    String? windowsApiUrl, androidApiUrl;
     int? windowsSize;
     int? androidSize;
     if (assets is List) {
@@ -186,14 +207,32 @@ abstract final class UpdateInfoParser {
         final name = (raw['name'] as String? ?? '').toLowerCase();
         final url = raw['browser_download_url'] as String?;
         if (url == null || url.isEmpty) continue;
+        final apiUrl = raw['url'] is String
+            ? Uri.tryParse(raw['url'] as String)
+            : null;
+        final trustedApiUrl =
+            apiUrl != null &&
+                apiUrl.scheme == 'https' &&
+                apiUrl.host == 'api.github.com' &&
+                apiUrl.port == 443 &&
+                apiUrl.userInfo.isEmpty &&
+                RegExp(
+                  r'^/repos/' +
+                      UpdateService.repo +
+                      r'/releases/assets/[0-9]+$',
+                ).hasMatch(apiUrl.path)
+            ? apiUrl.toString()
+            : null;
         final size = raw['size'];
         final sizeValue = size is int ? size : null;
         if (name.endsWith('.apk')) {
           androidUrl = url;
+          androidApiUrl = trustedApiUrl;
           androidSize = sizeValue;
         } else if (name.endsWith('.zip') &&
             (name.contains('windows') || name.contains('win'))) {
           windowsUrl = url;
+          windowsApiUrl = trustedApiUrl;
           windowsSize = sizeValue;
         }
       }
@@ -203,11 +242,14 @@ abstract final class UpdateInfoParser {
       version: version,
       tagName: tag,
       notes: (release['body'] as String? ?? '').trim(),
-      pageUrl: (release['html_url'] as String? ??
-              'https://github.com/${UpdateService.repo}/releases')
-          .trim(),
+      pageUrl:
+          (release['html_url'] as String? ??
+                  'https://github.com/${UpdateService.repo}/releases')
+              .trim(),
       windowsUrl: windowsUrl,
       androidUrl: androidUrl,
+      androidApiUrl: androidApiUrl,
+      windowsApiUrl: windowsApiUrl,
       windowsSize: windowsSize,
       androidSize: androidSize,
     );

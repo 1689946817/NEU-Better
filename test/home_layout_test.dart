@@ -4,7 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:neu_better_pro/features/home/home_card_layout.dart';
 import 'package:neu_better_pro/features/home/home_layout_store.dart';
-import 'package:neu_better_pro/features/home/home_page.dart' show HomeCardGallery;
+import 'package:neu_better_pro/features/home/home_page.dart'
+    show HomeCardGallery;
 
 void main() {
   test('spanOf maps sizes to rows/cols', () {
@@ -69,10 +70,11 @@ void main() {
     ];
     await store.save(cards);
     final read = await store.read();
-    expect(
-      read.map((c) => '${c.id}:${c.size.name}').toList(),
-      ['dorm:s2x2', 'notify:s1x1', 'mail:s2x4'],
-    );
+    expect(read.map((c) => '${c.id}:${c.size.name}').toList(), [
+      'dorm:s2x2',
+      'notify:s1x1',
+      'mail:s2x4',
+    ]);
     await dir.delete(recursive: true);
   });
 
@@ -124,22 +126,25 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  test('HomeLayoutStore filters ids to allowedIds (installed plugins)', () async {
-    final dir = await Directory.systemTemp.createTemp('home_layout_test6_');
-    final file = File('${dir.path}/home_layout.json');
-    await file.writeAsString(
-      '{"order":["dorm","library","mail"],"sizes":{"library":"s2x2"}}',
-    );
-    final store = HomeLayoutStore(candidates: [file]);
-    final allowed = <String>{'dorm', 'mail', 'library'};
-    final read = await store.read(allowedIds: allowed);
-    expect(read.map((c) => c.id).toList(), ['dorm', 'library', 'mail']);
-    expect(read[1].size, HomeCardSize.s2x2);
+  test(
+    'HomeLayoutStore filters ids to allowedIds (installed plugins)',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('home_layout_test6_');
+      final file = File('${dir.path}/home_layout.json');
+      await file.writeAsString(
+        '{"order":["dorm","library","mail"],"sizes":{"library":"s2x2"}}',
+      );
+      final store = HomeLayoutStore(candidates: [file]);
+      final allowed = <String>{'dorm', 'mail', 'library'};
+      final read = await store.read(allowedIds: allowed);
+      expect(read.map((c) => c.id).toList(), ['dorm', 'library', 'mail']);
+      expect(read[1].size, HomeCardSize.s2x2);
 
-    final narrow = await store.read(allowedIds: <String>{'dorm', 'mail'});
-    expect(narrow.map((c) => c.id).toList(), ['dorm', 'mail']);
-    await dir.delete(recursive: true);
-  });
+      final narrow = await store.read(allowedIds: <String>{'dorm', 'mail'});
+      expect(narrow.map((c) => c.id).toList(), ['dorm', 'mail']);
+      await dir.delete(recursive: true);
+    },
+  );
 
   testWidgets('card gallery disables added cards and adds missing', (
     tester,
@@ -162,9 +167,30 @@ void main() {
 
     expect(find.text('余额中心'), findsWidgets);
     expect(find.text('已添加'), findsOneWidget);
-    expect(find.text('添加'), findsNWidgets(3));
+    expect(find.text('添加'), findsNWidgets(5));
+    expect(find.text('羽毛球预约'), findsOneWidget);
 
     await tester.tap(find.text('添加').first);
     expect(added, 'notify');
+  });
+  test('layout persistence failure is observable, and queued final deletion stays empty', () async {
+    final temp = await Directory.systemTemp.createTemp('home-layout-failure');
+    addTearDown(() => temp.delete(recursive: true));
+    final blocker = File('${temp.path}/blocked');
+    await blocker.writeAsString('file');
+    final failing = HomeLayoutStore(
+      candidates: [File('${blocker.path}/layout.json')],
+    );
+    await expectLater(
+      failing.save(defaultHomeCards()),
+      throwsA(isA<FileSystemException>()),
+    );
+    final valid = HomeLayoutStore(
+      candidates: [File('${temp.path}/layout.json')],
+    );
+    final first = valid.save(defaultHomeCards());
+    final last = valid.save([]);
+    await Future.wait([first, last]);
+    expect(await valid.read(), isEmpty);
   });
 }

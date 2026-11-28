@@ -10,15 +10,17 @@ import 'update_service.dart';
 ///
 /// [manual] 为 true 表示用户主动点「检查更新」，此时即使已是最新也会提示；
 /// 启动时的自动检查传 false，静默返回。
-Future<void> checkForUpdates(BuildContext context, {bool manual = false}) async {
+Future<void> checkForUpdates(
+  BuildContext context, {
+  bool manual = false,
+}) async {
   final manager = UpdateManager.instance;
   final info = await manager.check();
   if (!context.mounted) return;
   if (info == null) {
     if (manual) {
-      ScaffoldMessenger.maybeOf(
-        context,
-      )?.showSnackBar(const SnackBar(content: Text('当前已是最新版本')));
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(SnackBar(content: Text(manager.error ?? '当前已是最新版本')));
     }
     return;
   }
@@ -50,10 +52,7 @@ Future<void> showUpdateAvailableDialog(BuildContext context) async {
             ),
             if (hasReady) ...[
               const SizedBox(height: 10),
-              const Text(
-                '安装包已下载完成，可直接安装。',
-                style: TextStyle(fontSize: 12),
-              ),
+              const Text('安装包已下载完成，可直接安装。', style: TextStyle(fontSize: 12)),
             ],
             if (info.notes.isNotEmpty) ...[
               const SizedBox(height: 12),
@@ -103,9 +102,8 @@ Future<void> showUpdateAvailableDialog(BuildContext context) async {
   if (!context.mounted) return;
   if (choice == 'background') {
     unawaited(manager.ensureDownloaded(background: true));
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      const SnackBar(content: Text('已开始后台下载，完成后会提醒你更新')),
-    );
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(const SnackBar(content: Text('已开始后台下载，完成后会提醒你更新')));
     return;
   }
   if (choice != 'now') return;
@@ -114,9 +112,8 @@ Future<void> showUpdateAvailableDialog(BuildContext context) async {
     if (!context.mounted) return;
     if (manager.readyFile == null) {
       if (manager.error != null) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text('下载失败：${manager.error}')),
-        );
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(SnackBar(content: Text('下载失败：${manager.error}')));
       }
       return;
     }
@@ -214,7 +211,6 @@ Future<void> _install(BuildContext context) async {
     );
     return;
   }
-  ScaffoldMessenger.maybeOf(
-    context,
-  )?.showSnackBar(SnackBar(content: Text('更新失败：$status')));
+  ScaffoldMessenger.maybeOf(context)
+      ?.showSnackBar(SnackBar(content: Text('更新失败：$status')));
 }

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+  <base-config cleartextTrafficPermitted="false" />
+  <!-- Explicit user authorization: compatibility with the official HTTP booking flow. -->
+  <domain-config cleartextTrafficPermitted="true">
+    <domain includeSubdomains="false">book.neu.edu.cn</domain>
+    <domain includeSubdomains="false">pass.neu.edu.cn</domain>
+  </domain-config>
+</network-security-config>

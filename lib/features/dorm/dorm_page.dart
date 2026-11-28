@@ -8,6 +8,7 @@ import '../../core/auth/credential_store.dart';
 import '../../core/network/neu_elec_client.dart' show ElectricityQueryException;
 import '../auth/auth_controller.dart';
 import 'electricity_alert.dart';
+import 'campus_card_card.dart';
 import '../../core/electricity/electricity_models.dart';
 import 'electricity_service.dart';
 import '../../core/network/net_fee_client.dart';
@@ -285,6 +286,8 @@ class _DormPowerPageState extends ConsumerState<DormPowerPage> {
                 _buildHeader(),
                 const SizedBox(height: 22),
               ],
+              const CampusCardBalanceCard(),
+              const SizedBox(height: 16),
               _buildNetFeeCard(),
               const SizedBox(height: 16),
               if (!_prefs.hasRoom || _editing) ...[

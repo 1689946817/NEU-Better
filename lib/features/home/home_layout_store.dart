@@ -19,8 +19,7 @@ class HomeLayoutStore {
 
   static const _fileName = 'home_layout.json';
 
-  List<File> get _primary =>
-      candidates ?? AccountScope.scopedFiles(_fileName);
+  List<File> get _primary => candidates ?? AccountScope.scopedFiles(_fileName);
 
   List<File> get _legacy =>
       candidates != null ? const <File>[] : AccountScope.legacyFiles(_fileName);
@@ -46,10 +45,7 @@ class HomeLayoutStore {
     ];
   }
 
-  Future<List<HomeCardLayout>?> _tryRead(
-    File file,
-    Set<String> allowed,
-  ) async {
+  Future<List<HomeCardLayout>?> _tryRead(File file, Set<String> allowed) async {
     try {
       if (!await file.exists()) return null;
       final decoded = jsonDecode(await file.readAsString());
@@ -102,21 +98,36 @@ class HomeLayoutStore {
     ];
   }
 
-  Future<void> save(List<HomeCardLayout> cards) async {
+  static final _pending = <String, Future<void>>{};
+  Future<void> save(List<HomeCardLayout> cards) {
+    final files = List<File>.of(_primary);
+    final snapshot = List<HomeCardLayout>.of(cards);
+    final key = files.map((f) => f.absolute.path).join('|');
+    final next = (_pending[key] ?? Future<void>.value())
+        .catchError((_) {})
+        .then((_) => _save(snapshot, files));
+    _pending[key] = next;
+    return next;
+  }
+
+  Future<void> _save(List<HomeCardLayout> cards, List<File> files) async {
     final payload = jsonEncode(<String, dynamic>{
       'order': <String>[for (final card in cards) card.id],
       'sizes': <String, String>{
         for (final card in cards) card.id: card.size.name,
       },
     });
-    for (final file in _primary) {
+    Object? lastError;
+    for (final file in files) {
       try {
         await file.parent.create(recursive: true);
         await file.writeAsString(payload, flush: true);
         return;
       } catch (error) {
+        lastError = error;
         debugPrint('[home_layout] save failed at ${file.path}: $error');
       }
     }
+    throw FileSystemException('首页布局保存失败：${lastError ?? '无可用保存位置'}');
   }
 }

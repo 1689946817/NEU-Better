@@ -4,6 +4,11 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val releaseStore = System.getenv("ANDROID_KEYSTORE_PATH")
+require(System.getenv("CI") != "true" || releaseStore != null || gradle.startParameter.taskNames.none { it.contains("Release") }) {
+    "Release builds in CI require the maintained signing key"
+}
+
 android {
     namespace = "com.neubetterpro.neu_better_pro"
     compileSdk = flutter.compileSdkVersion
@@ -16,7 +21,7 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.neubetterpro.neu_better_pro"
+        applicationId = "com.neubetterpro.neu_better_pro.bookingtest"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -29,11 +34,20 @@ android {
         versionName = flutter.versionName
     }
 
+    if (releaseStore != null) {
+        signingConfigs.create("maintainedRelease") {
+            storeFile = file(releaseStore)
+            storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: error("Missing keystore password")
+            keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: error("Missing key alias")
+            keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: error("Missing key password")
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = signingConfigs.getByName(if (releaseStore != null) "maintainedRelease" else "debug")
         }
     }
 }

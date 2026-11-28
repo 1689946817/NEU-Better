@@ -1,8 +1,22 @@
+import '../../core/network/campus_card_client.dart' show CampusCardBalance;
+import '../dorm/campus_card_service.dart';
+import '../dorm/campus_card_alert.dart';
+import '../agenda/home_todo_area.dart';
+
 import 'dart:async';
 import 'dart:io' show Platform;
 
+import '../booking/booking_page.dart';
+import '../booking/booking_reminder.dart';
+import '../booking/booking_config.dart';
+import 'widgets/shuttle_card.dart';
+import 'widgets/badminton_card.dart';
+import 'widgets/home_card_style.dart';
+import 'widgets/home_card_actions.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 
@@ -25,6 +39,7 @@ import '../../core/plugins/plugin_models.dart';
 import '../../core/plugins/plugin_service.dart';
 import '../dorm/electricity_service.dart';
 import '../ecode/ecode_page.dart';
+import '../ecode/ecode_shortcut.dart';
 import '../../core/network/notification_client.dart';
 import '../mail/mail_format.dart';
 import '../mail/mail_page.dart';
@@ -73,7 +88,7 @@ class HomePage extends ConsumerStatefulWidget {
 }
 
 class _HomePageState extends ConsumerState<HomePage>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   final _elecService = DormElectricityService();
   final _homeLayoutStore = const HomeLayoutStore();
   final _pluginService = PluginService();
@@ -128,15 +143,194 @@ class _HomePageState extends ConsumerState<HomePage>
   late int _displayedTab;
   int? _pendingTab;
 
+  static const _ecodeShortcut = MethodChannel('neu_better/ecode_shortcut');
+  Future<void> _consumeEcodeShortcut() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final pending = await _ecodeShortcut.invokeMethod<bool>('consume');
+      if (pending == true && mounted) {
+        showEcodeFromShortcut(
+          context,
+          () => ref.read(homeTabProvider.notifier).state = 2,
+        );
+      }
+    } catch (_) {
+      /* Available only on Android. */
+    }
+  }
+
+  CampusCardService? _campusCard;
+  Future<void> Function(CampusCardBalance)? _campusWarning;
+  DateTime? _campusAttempt;
+  Future<void> _checkCampusCard() async {
+    if (Platform.environment.containsKey('FLUTTER_TEST') || !mounted) return;
+    final now = DateTime.now();
+    if (_campusAttempt != null &&
+        now.year == _campusAttempt!.year &&
+        now.month == _campusAttempt!.month &&
+        now.day == _campusAttempt!.day &&
+        now.difference(_campusAttempt!) < const Duration(seconds: 30)) {
+      return;
+    }
+    _campusAttempt = now;
+    final captured = widget.session;
+    final container = ProviderScope.containerOf(context, listen: false);
+    bool authCurrent() {
+      final auth = container.read(authControllerProvider);
+      return auth is AuthAuthenticated && identical(auth.session, captured);
+    }
+
+    bool current() {
+      if (!mounted) return false;
+      final auth = ref.read(authControllerProvider);
+      return mounted &&
+          auth is AuthAuthenticated &&
+          identical(auth.session, captured);
+    }
+
+    if (!current()) return;
+    final service = CampusCardService.shared(captured, isCurrent: authCurrent);
+    _campusCard = service;
+    service.notificationsEnabled = () =>
+        current() &&
+        ref.read(appSettingsProvider.notifier).notifyEnabled('campus_card');
+    _campusWarning = (reading) async {
+      if (current()) {
+        await CampusCardAlerts.present(
+          context,
+          service,
+          reading,
+          onView: _openCampusCardDetail,
+        );
+      }
+    };
+    service.onWarning = _campusWarning;
+    try {
+      await CampusCardAlerts.activate(captured.studentId);
+      if (!current()) return;
+      await _consumeCampusCard();
+      if (!mounted || !current()) return;
+      if (current() && ModalRoute.of(context)?.isCurrent == true &&
+          CampusCardAlerts.cardViewRequested(captured.studentId)) {
+        CampusCardAlerts.requestCardView(captured.studentId);
+      }
+      await CampusCardAlerts.checkForeground(context, service, onView: _openCampusCardDetail);
+    } catch (_) {}
+  }
+
+  Animation<double>? _campusRouteAnimation;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final animation = ModalRoute.of(context)?.secondaryAnimation;
+    if (!identical(animation, _campusRouteAnimation)) {
+      _campusRouteAnimation?.removeStatusListener(_campusRouteReturned);
+      _campusRouteAnimation = animation;
+      animation?.addStatusListener(_campusRouteReturned);
+    }
+  }
+  void _campusRouteReturned(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed && mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_checkCampusCard());
+      });
+    }
+  }
+  void _openCampusCardDetail() {
+    CampusCardAlerts.requestCardView(widget.session.studentId);
+    _openDormDetail();
+  }
+
+  void _campusCardClicked() {
+    unawaited(_consumeCampusCard());
+  }
+
+  Future<void> _consumeCampusCard() async {
+    if (!mounted) return;
+    final captured = widget.session;
+    try {
+      final open = await CampusCardAlerts.consume(captured.studentId);
+      final auth = ref.read(authControllerProvider);
+      if (open &&
+          mounted &&
+          auth is AuthAuthenticated &&
+          identical(auth.session, captured)) {
+        _openCampusCardDetail();
+      }
+    } catch (_) {}
+  }
+
+  bool _openingReminder = false;
+  Future<void> _prepareBookingReminders() async {
+    if (Platform.environment.containsKey('FLUTTER_TEST')) return;
+    final account = widget.session.studentId;
+    try {
+      await BookingReminders.instance.activate(account);
+      if (mounted && widget.session.studentId == account) {
+        await _consumeBookingReminder();
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('预约提醒恢复失败，请进入预约助手检查提醒设置')));
+      }
+    }
+  }
+
+  void _reminderClicked() {
+    unawaited(_consumeBookingReminder());
+  }
+
+  Future<void> _consumeBookingReminder() async {
+    if (_openingReminder || !mounted) return;
+    _openingReminder = true;
+    try {
+      final account = widget.session.studentId;
+      final open = await BookingReminders.instance.consumeFor(account);
+      if (!open || !mounted || widget.session.studentId != account) return;
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => BookingPage(session: widget.session),
+        ),
+      );
+    } finally {
+      _openingReminder = false;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_prepareBookingReminders());
+      unawaited(_checkCampusCard());
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    BookingReminders.instance.openSignal.addListener(_reminderClicked);
+    CampusCardAlerts.openSignal.addListener(_campusCardClicked);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_prepareBookingReminders());
+    });
     _tabFade = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 210),
       value: 1.0,
     );
     _displayedTab = ref.read(homeTabProvider);
+    if (Platform.isAndroid) {
+      _ecodeShortcut.setMethodCallHandler((call) async {
+        if (call.method == 'openEcode') await _consumeEcodeShortcut();
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_consumeEcodeShortcut());
+      });
+    }
     // 所有用户数据（课表 / 修改 / 备注 / 寝室号）都按当前账号隔离存储。
     AccountScope.setAccount(widget.session.studentId);
     unawaited(ref.read(appSettingsProvider.notifier).reload());
@@ -156,6 +350,7 @@ class _HomePageState extends ConsumerState<HomePage>
     );
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       _runDailyElectricityCheck();
+      unawaited(_checkCampusCard());
       // 通知/邮件摘要与轮询不依赖课表同步，先启动，避免课表网络失败阻断它们。
       unawaited(_loadMailSummary());
       unawaited(_loadNotifySummary());
@@ -168,9 +363,7 @@ class _HomePageState extends ConsumerState<HomePage>
     // 用户点开 e码通时二维码通常已渲染好，实现「点进去就显示」。
     // 单元/组件测试环境跳过，避免测试里创建 WebView 与悬挂定时器。
     final inTest = Platform.environment.containsKey('FLUTTER_TEST');
-    if (!kIsWeb &&
-        defaultTargetPlatform == TargetPlatform.android &&
-        !inTest) {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android && !inTest) {
       Future<void>.delayed(const Duration(milliseconds: 1200), () {
         if (mounted && !_ecodeVisited) {
           setState(() => _ecodeVisited = true);
@@ -185,6 +378,7 @@ class _HomePageState extends ConsumerState<HomePage>
     if (oldWidget.session.studentId != widget.session.studentId) {
       // 账号变化：切换数据作用域并重新加载该账号的课表 / 用电 / 首页布局。
       AccountScope.setAccount(widget.session.studentId);
+      unawaited(_prepareBookingReminders());
       unawaited(ref.read(appSettingsProvider.notifier).reload());
       unawaited(_bootstrapPlugins());
       _loadStatus();
@@ -284,9 +478,8 @@ class _HomePageState extends ConsumerState<HomePage>
         _downloadProgress.remove(manifest.id);
         _downloadFailed.add(manifest.id);
       });
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(content: Text('安装失败：$error')),
-      );
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(SnackBar(content: Text('安装失败：$error')));
     }
   }
 
@@ -324,8 +517,24 @@ class _HomePageState extends ConsumerState<HomePage>
     );
   }
 
-  Future<void> _saveHomeLayout() async {
-    await _homeLayoutStore.save(_homeCards);
+  Future<bool> _saveHomeLayout() async {
+    try {
+      await _homeLayoutStore.save(_homeCards);
+      return true;
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('首页布局保存失败，请重试'),
+            action: SnackBarAction(
+              label: '重试',
+              onPressed: () => unawaited(_saveHomeLayout()),
+            ),
+          ),
+        );
+      }
+    }
+    return false;
   }
 
   void _enterDesign() {
@@ -347,15 +556,39 @@ class _HomePageState extends ConsumerState<HomePage>
     unawaited(_saveHomeLayout());
   }
 
-  void _deleteCard(String id) {
+  Future<void> _deleteCard(String id) async {
     if (!_homeCards.any((card) => card.id == id)) return;
+    final index = _homeCards.indexWhere((card) => card.id == id);
+    final deleted = _homeCards[index];
     setState(() {
       _homeCards = <HomeCardLayout>[
         for (final card in _homeCards)
           if (card.id != id) card,
       ];
     });
-    unawaited(_saveHomeLayout());
+    if (!await _saveHomeLayout() || !mounted) return;
+    ScaffoldMessenger.of(context)
+      ..removeCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          persist: MediaQuery.accessibleNavigationOf(context),
+          duration: const Duration(seconds: 5),
+          showCloseIcon: true,
+          content: const Text('已删除首页卡片'),
+          action: SnackBarAction(
+            label: '撤销',
+            onPressed: () {
+              if (!mounted || _homeCards.any((card) => card.id == id)) return;
+              setState(() {
+                final cards = [..._homeCards];
+                cards.insert(index.clamp(0, cards.length), deleted);
+                _homeCards = cards;
+              });
+              unawaited(_saveHomeLayout());
+            },
+          ),
+        ),
+      );
   }
 
   void _setSize(String id, HomeCardSize size) {
@@ -380,7 +613,8 @@ class _HomePageState extends ConsumerState<HomePage>
     unawaited(_saveHomeLayout());
   }
 
-  Future<void> _ensureTimetable() async {    // 测试环境不联网同步（无校园网、且会悬挂网络等待）。
+  Future<void> _ensureTimetable() async {
+    // 测试环境不联网同步（无校园网、且会悬挂网络等待）。
     if (Platform.environment.containsKey('FLUTTER_TEST')) return;
     try {
       final cached = await const TimetableStore().read();
@@ -408,6 +642,14 @@ class _HomePageState extends ConsumerState<HomePage>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _campusRouteAnimation?.removeStatusListener(_campusRouteReturned);
+    BookingReminders.instance.openSignal.removeListener(_reminderClicked);
+    CampusCardAlerts.openSignal.removeListener(_campusCardClicked);
+    if (identical(_campusCard?.onWarning, _campusWarning)) {
+      _campusCard?.onWarning = null;
+    }
+    if (Platform.isAndroid) _ecodeShortcut.setMethodCallHandler(null);
     NotificationRouter.openDormSignal.removeListener(_handleOpenDorm);
     dormPrefsChanged.removeListener(_loadStatus);
     _notifyPoller?.stop();
@@ -520,9 +762,10 @@ class _HomePageState extends ConsumerState<HomePage>
   Widget _wrapTabFade(Widget child) => FadeTransition(
     opacity: _tabFade,
     child: ScaleTransition(
-      scale: Tween<double>(begin: 0.96, end: 1.0).animate(
-        CurvedAnimation(parent: _tabFade, curve: Curves.easeOutCubic),
-      ),
+      scale: Tween<double>(
+        begin: 0.96,
+        end: 1.0,
+      ).animate(CurvedAnimation(parent: _tabFade, curve: Curves.easeOutCubic)),
       child: child,
     ),
   );
@@ -581,7 +824,11 @@ class _HomePageState extends ConsumerState<HomePage>
         index: _displayedTab,
         children: [
           _buildHomeTab(),
-          TimetablePage(compact: true, mobile: true),
+          TimetablePage(
+            key: ValueKey('timetable:${widget.session.studentId}'),
+            compact: true,
+            mobile: true,
+          ),
           // e码通首次进入后常驻，避免来回切换重建闪烁。
           (_ecodeVisited || _tab == 2)
               ? EcodePage(session: widget.session)
@@ -743,7 +990,9 @@ class _HomePageState extends ConsumerState<HomePage>
               index: !showEcode && _displayedTab > 1 ? 0 : _displayedTab,
               children: [
                 _buildHomeTab(),
-                TimetablePage(),
+                TimetablePage(
+                  key: ValueKey('timetable:${widget.session.studentId}'),
+                ),
                 if (showEcode) ...[
                   (_ecodeVisited || _tab == 2)
                       ? EcodePage(session: widget.session)
@@ -827,15 +1076,16 @@ class _HomePageState extends ConsumerState<HomePage>
               ? (child, animation) => FadeTransition(
                   opacity: animation,
                   child: SlideTransition(
-                    position: Tween<Offset>(
-                      begin: const Offset(0.04, 0),
-                      end: Offset.zero,
-                    ).animate(
-                      CurvedAnimation(
-                        parent: animation,
-                        curve: Curves.easeOutCubic,
-                      ),
-                    ),
+                    position:
+                        Tween<Offset>(
+                          begin: const Offset(0.04, 0),
+                          end: Offset.zero,
+                        ).animate(
+                          CurvedAnimation(
+                            parent: animation,
+                            curve: Curves.easeOutCubic,
+                          ),
+                        ),
                     child: child,
                   ),
                 )
@@ -888,8 +1138,8 @@ class _HomePageState extends ConsumerState<HomePage>
                 designMode: _designMode,
                 onAdd: () => ref.read(homeSectionProvider.notifier).state = 2,
                 onDone: _exitDesign,
+                onManage: _enterDesign,
               ),
-              const SizedBox(height: 20),
               _HomeGrid(
                 cards: _homeCards,
                 unit: isWide ? _desktopHomeUnit : null,
@@ -902,6 +1152,12 @@ class _HomePageState extends ConsumerState<HomePage>
                 onRequestEnterDesign: _enterDesign,
                 onExitDesign: _exitDesign,
               ),
+              const SizedBox(height: 20),
+              HomeTodoArea(
+                key: ValueKey('todos:${AccountScope.id}'),
+                timetable: data,
+              ),
+
               const SizedBox(height: 24),
             ],
           ),
@@ -917,6 +1173,29 @@ class _HomePageState extends ConsumerState<HomePage>
           orElse: () => HomeCardLayout(id: id, size: HomeCardSize.s1x1),
         )
         .size;
+    if (id == 'shuttle') {
+      return ShuttleCard(
+        size: size,
+        onOpen: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => BookingPage(
+              session: widget.session,
+              service: BookingService.shuttle,
+            ),
+          ),
+        ),
+      );
+    }
+    if (id == 'badminton') {
+      return BadmintonCard(
+        size: size,
+        onOpen: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => BookingPage(session: widget.session),
+          ),
+        ),
+      );
+    }
     if (id == 'dorm') {
       return KeyedSubtree(
         key: _dormCardKey,
@@ -983,9 +1262,9 @@ class _HomePageState extends ConsumerState<HomePage>
           ),
         )
         .whenComplete(() {
-      // 从邮件页返回后刷新首页邮件卡（未读数可能因点开邮件而变化）。
-      if (mounted) unawaited(_loadMailSummary());
-    });
+          // 从邮件页返回后刷新首页邮件卡（未读数可能因点开邮件而变化）。
+          if (mounted) unawaited(_loadMailSummary());
+        });
   }
 
   /// best-effort 拉取邮件摘要供首页卡片展示；任何失败都静默忽略。
@@ -1027,9 +1306,9 @@ class _HomePageState extends ConsumerState<HomePage>
           ),
         )
         .whenComplete(() {
-      // 返回首页时刷新通知卡（进入列表已尽力标记已读）。
-      if (mounted) unawaited(_loadNotifySummary());
-    });
+          // 返回首页时刷新通知卡（进入列表已尽力标记已读）。
+          if (mounted) unawaited(_loadNotifySummary());
+        });
   }
 
   /// best-effort 拉取通知摘要供首页卡片展示；失败静默。
@@ -1052,12 +1331,10 @@ class _HomePageState extends ConsumerState<HomePage>
   /// 打开新闻插件页；返回后刷新首页新闻卡摘要。
   void _openNews() {
     Navigator.of(context)
-        .push(
-          MaterialPageRoute<void>(builder: (_) => const NewsPage()),
-        )
+        .push(MaterialPageRoute<void>(builder: (_) => const NewsPage()))
         .whenComplete(() {
-      if (mounted) unawaited(_loadNewsSummary());
-    });
+          if (mounted) unawaited(_loadNewsSummary());
+        });
   }
 
   /// best-effort 拉取新闻摘要供首页卡片展示；失败静默。

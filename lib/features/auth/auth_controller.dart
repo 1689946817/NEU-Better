@@ -1,5 +1,14 @@
+import '../../core/auth/service_connection.dart';
+import '../dorm/campus_card_service.dart';
+import '../dorm/campus_card_alert.dart';
+import '../timetable/timetable_page.dart';
+import '../booking/booking_reminder.dart';
+
 import 'dart:async';
 import 'dart:io';
+
+import '../booking/booking_web_session.dart';
+import '../booking/booking_draft_cache.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -100,6 +109,7 @@ class AuthController extends Notifier<AuthState> {
           saved.password != null &&
           saved.password!.isNotEmpty) {
         _autoLoginAllowed = false;
+
         await _connectCampusOnBoot(saved: saved);
         if (!ref.mounted || state is! AuthInitial) return;
         await login(
@@ -510,10 +520,30 @@ class AuthController extends Notifier<AuthState> {
   }
 
   Future<void> logout() async {
+    final previous = state;
+    if (previous is AuthAuthenticated) {
+      ServiceConnections.forSession(previous.session).invalidate();
+    }
+    unawaited(
+      BookingReminders.instance.deactivate().catchError((_) {
+        /* No booking work runs in background. */
+      }),
+    );
+    BookingDraftCache.clear();
+    ref.invalidate(timetableDataProvider);
+    ref.invalidate(timetableOverlayProvider);
+    ref.invalidate(timetableViewProvider);
     // Show the login screen immediately; secure-storage deletion can block on
     // some Windows ACL setups and must not make the logout button feel dead.
     _autoLoginAllowed = false;
+    CampusCardService.deactivate();
+    CampusCardAlerts.deactivate();
     state = const AuthUnauthenticated();
+    try {
+      await BookingWebSessionStorage.write(null);
+    } catch (_) {
+      /* Next account comparison still fails closed. */
+    }
     // The CAS client keeps the single-sign-on ticket in memory. Without this
     // reset the next login skips the CAS form (stale TGT) and native login
     // fails with "学校登录页格式已更新".

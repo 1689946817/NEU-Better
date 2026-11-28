@@ -1,3 +1,5 @@
+import '../auth/service_connections_page.dart';
+
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
@@ -161,7 +163,8 @@ class _SettingsDialogState extends ConsumerState<_SettingsDialog> {
                                       icon: _categories[i].$1,
                                       label: _categories[i].$2,
                                       selected: _category == i,
-                                      onTap: () => setState(() => _category = i),
+                                      onTap: () =>
+                                          setState(() => _category = i),
                                     ),
                                 ],
                               ),
@@ -243,10 +246,8 @@ class _SettingsDialogState extends ConsumerState<_SettingsDialog> {
                             .toDouble(),
                         max: (fontSizes.length - 1).toDouble(),
                         divisions: fontSizes.length - 1,
-                        onChanged: (position) =>
-                            controller.setFontSizePreference(
-                              fontSizes[position.round()],
-                            ),
+                        onChanged: (position) => controller
+                            .setFontSizePreference(fontSizes[position.round()]),
                         semanticFormatterCallback: (position) {
                           final scale = fontSizes[position.round()].scale;
                           return '${(scale * 100).round()}%';
@@ -294,6 +295,8 @@ class _SettingsDialogState extends ConsumerState<_SettingsDialog> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            const ServiceConnectionsEntry(),
+            const SizedBox(height: 16),
             _SettingsGroupCard(
               title: '更新',
               icon: Icons.system_update_alt_rounded,
@@ -358,7 +361,8 @@ class _SettingsDialogState extends ConsumerState<_SettingsDialog> {
                     _SwitchRow(
                       icon: Icons.minimize_rounded,
                       title: '开机启动时自动最小化到托盘',
-                      value: controller.startMinimizedToTray &&
+                      value:
+                          controller.startMinimizedToTray &&
                           controller.autoStart,
                       onChanged: controller.autoStart
                           ? controller.setStartMinimizedToTray
@@ -451,6 +455,8 @@ class MobileSettingsPage extends ConsumerWidget {
           ],
         ),
         const SizedBox(height: 22),
+        const ServiceConnectionsEntry(),
+        const SizedBox(height: 20),
         const _SectionLabel(icon: Icons.palette_outlined, label: '主题'),
         const SizedBox(height: 10),
         _ThemeModeSelector(
@@ -477,10 +483,7 @@ class MobileSettingsPage extends ConsumerWidget {
         const SizedBox(height: 10),
         const _NotificationSettingsEntry(),
         const SizedBox(height: 20),
-        const _SectionLabel(
-          icon: Icons.system_update_alt_rounded,
-          label: '更新',
-        ),
+        const _SectionLabel(icon: Icons.system_update_alt_rounded, label: '更新'),
         const SizedBox(height: 10),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),

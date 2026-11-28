@@ -9,6 +9,7 @@ class _HomeMasthead extends StatelessWidget {
     required this.designMode,
     required this.onAdd,
     required this.onDone,
+    required this.onManage,
   });
 
   final String accountLabel;
@@ -16,6 +17,7 @@ class _HomeMasthead extends StatelessWidget {
   final bool designMode;
   final VoidCallback onAdd;
   final VoidCallback onDone;
+  final VoidCallback onManage;
 
   String get _greeting {
     final hour = DateTime.now().hour;
@@ -70,6 +72,8 @@ class _HomeMasthead extends StatelessWidget {
             ],
           ),
         ),
+        if (!designMode)
+          TextButton(onPressed: onManage, child: const Text('管理首页')),
         if (designMode)
           TextButton(
             onPressed: onDone,
@@ -299,7 +303,7 @@ class _DraggableCardState extends State<_DraggableCard> {
 
   @override
   Widget build(BuildContext context) {
-    final showDesignAffordances = _isAndroid && widget.designMode;
+    final showDesignAffordances = widget.designMode;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onSecondaryTapDown: _isAndroid ? null : _showSizeMenu,
@@ -371,33 +375,15 @@ class _DraggableCardState extends State<_DraggableCard> {
                     ),
                   ),
                 ),
-                // 设计模式控件：用透明度 + 缩放平滑出现/消失，避免硬切。
                 Positioned(
                   right: 2,
                   top: 2,
                   child: _DesignAffordance(
                     visible: showDesignAffordances,
-                    child: _CornerButton(
-                      icon: Icons.close_rounded,
-                      color: AppColors.nowRed,
-                      tooltip: '删除卡片',
-                      onTap: () => widget.onDelete(widget.id),
-                    ),
-                  ),
-                ),
-                Positioned(
-                  right: 2,
-                  bottom: 2,
-                  child: _DesignAffordance(
-                    visible: showDesignAffordances,
-                    child: _CornerButton(
-                      icon: Icons.aspect_ratio_rounded,
-                      color: AppColors.muted,
-                      tooltip: '调整尺寸',
-                      onTap: () => widget.onResize(
-                        widget.id,
-                        nextSizeOf(widget.size),
-                      ),
+                    child: HomeCardActions(
+                      size: widget.size,
+                      onDelete: () => widget.onDelete(widget.id),
+                      onResize: (size) => widget.onResize(widget.id, size),
                     ),
                   ),
                 ),
@@ -435,49 +421,9 @@ class _DesignAffordance extends StatelessWidget {
   }
 }
 
-class _CornerButton extends StatelessWidget {
-  const _CornerButton({
-    required this.icon,
-    required this.color,
-    required this.tooltip,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final Color color;
-  final String tooltip;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: GestureDetector(
-        onTap: onTap,
-        behavior: HitTestBehavior.opaque,
-        child: Container(
-          margin: const EdgeInsets.all(4),
-          width: 22,
-          height: 22,
-          decoration: BoxDecoration(
-            color: AppColors.surface.withValues(alpha: 0.92),
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: AppColors.line),
-          ),
-          child: Icon(icon, size: 14, color: color),
-        ),
-      ),
-    );
-  }
-}
-
 // ─────────────────────────── 卡片内容 ───────────────────────────
 
-BoxDecoration _homeCardDecoration() => BoxDecoration(
-  color: AppColors.surface,
-  borderRadius: BorderRadius.circular(16),
-  border: Border.all(color: AppColors.line),
-);
+BoxDecoration _homeCardDecoration() => homeCardDecoration();
 
 Widget _cardGlyph(String id, IconData icon, double size) {
   if (id == 'news') {
@@ -503,13 +449,18 @@ Widget _cardGlyph(String id, IconData icon, double size) {
   return Icon(icon, size: size, color: AppColors.muted);
 }
 
-String _formatKwh(double? value) {  if (value == null) return '--';
+String _formatKwh(double? value) {
+  if (value == null) return '--';
   if (value == value.truncateToDouble()) return value.truncate().toString();
   return value.toStringAsFixed(1);
 }
 
 class _DormCard extends StatelessWidget {
-  const _DormCard({required this.size, required this.prefs, required this.onOpen});
+  const _DormCard({
+    required this.size,
+    required this.prefs,
+    required this.onOpen,
+  });
 
   final HomeCardSize size;
   final DormPrefs? prefs;
@@ -569,8 +520,11 @@ class _DormCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.center,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.account_balance_wallet_outlined,
-                  size: 18, color: AppColors.campusBlue),
+              Icon(
+                Icons.account_balance_wallet_outlined,
+                size: 18,
+                color: AppColors.campusBlue,
+              ),
               const SizedBox(height: 5),
               Text(
                 kBalanceFeatureName,
@@ -665,9 +619,7 @@ class _DormCard extends StatelessWidget {
                             fontWeight: FontWeight.w700,
                             letterSpacing: -0.8,
                             color: accent,
-                            fontFeatures: const [
-                              FontFeature.tabularFigures(),
-                            ],
+                            fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
                         const SizedBox(width: 6),
@@ -924,10 +876,7 @@ class _MailCard extends StatelessWidget {
           _fromLine(mail),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: wide ? 10 : 9.5,
-            color: AppColors.muted,
-          ),
+          style: TextStyle(fontSize: wide ? 10 : 9.5, color: AppColors.muted),
         ),
       ],
     );
@@ -980,8 +929,11 @@ class _NotifyCard extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.notifications_none_rounded,
-              size: 18, color: AppColors.muted),
+          Icon(
+            Icons.notifications_none_rounded,
+            size: 18,
+            color: AppColors.muted,
+          ),
           const SizedBox(height: 5),
           Text(
             '通知',
@@ -1027,7 +979,11 @@ class _NotifyCard extends StatelessWidget {
   Widget _buildDetailedBody(bool wide, List<AppNotification> notes) {
     final header = Row(
       children: [
-        Icon(Icons.notifications_none_rounded, size: 18, color: AppColors.muted),
+        Icon(
+          Icons.notifications_none_rounded,
+          size: 18,
+          color: AppColors.muted,
+        ),
         const SizedBox(width: 6),
         Expanded(
           child: Text(
@@ -1256,7 +1212,11 @@ class _HomeEmpty extends StatelessWidget {
       decoration: _homeCardDecoration(),
       child: Column(
         children: [
-          Icon(Icons.dashboard_customize_outlined, size: 30, color: AppColors.faint),
+          Icon(
+            Icons.dashboard_customize_outlined,
+            size: 30,
+            color: AppColors.faint,
+          ),
           const SizedBox(height: 8),
           Text(
             '首页卡片准备中',
