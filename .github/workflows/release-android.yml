@@ -83,7 +83,6 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          chmod +x android/gradlew
           flutter build apk --release --target-platform android-arm64 --no-pub
           mkdir -p release
           cp build/app/outputs/flutter-apk/app-release.apk "release/NEU-Better-${TAG#v}-android-arm64.apk"
