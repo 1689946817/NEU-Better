@@ -19,9 +19,6 @@ jobs:
     timeout-minutes: 45
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
-      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
       GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx3g
     steps:
       - uses: actions/checkout@v7.0.1
@@ -52,9 +49,25 @@ jobs:
           assert int(code)>0
           print('Publishing',version)
           PY
+      - name: Install Android build tools
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358'
+          log-accepted-android-sdk-licenses: 'false'
+      - name: Resolve locked dependencies
+        run: flutter pub get --enforce-lockfile
+      - name: Test and analyze
+        run: |
+          flutter analyze --no-pub
+          flutter test --no-pub
+          node --test test/booking_adapter_test.mjs
+          node test/service_account_guard_test.mjs
       - name: Prepare maintained signing key
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           test -n "$ANDROID_KEYSTORE_BASE64"
           test -n "$ANDROID_KEYSTORE_PASSWORD"
@@ -64,17 +77,11 @@ jobs:
           export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/neu-better.jks"
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
           echo "ANDROID_KEYSTORE_PATH=$ANDROID_KEYSTORE_PATH" >> "$GITHUB_ENV"
-      - name: Install Android build tools
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
-      - name: Resolve locked dependencies
-        run: flutter pub get --enforce-lockfile
-      - name: Test and analyze
-        run: |
-          flutter analyze --no-pub
-          flutter test --no-pub
-          node --test test/booking_adapter_test.mjs
-          node test/service_account_guard_test.mjs
       - name: Build signed Android package
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x android/gradlew
           flutter build apk --release --target-platform android-arm64 --no-pub
