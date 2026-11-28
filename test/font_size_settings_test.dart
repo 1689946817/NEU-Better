@@ -1,3 +1,5 @@
+import 'package:neu_better_pro/core/auth/credential_store.dart';
+import 'package:neu_better_pro/core/auth/saved_credentials.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +12,15 @@ import 'package:neu_better_pro/core/settings/app_settings.dart';
 import 'package:neu_better_pro/features/auth/auth_controller.dart';
 import 'package:neu_better_pro/features/timetable/timetable_models.dart';
 import 'package:neu_better_pro/features/timetable/timetable_page.dart';
+
+class _EmptyCredentialStore implements CredentialStore {
+  @override
+  Future<SavedCredentials?> read() async => null;
+  @override
+  Future<void> save(SavedCredentials credentials) async {}
+  @override
+  Future<void> clear() async {}
+}
 
 class _MemorySettingsStore extends AppSettingsStore {
   Map<String, dynamic> data = {'autoUpdate': false};
@@ -80,6 +91,7 @@ void main() {
           overrides: [
             appSettingsProvider.overrideWith((_) => controller),
             authControllerProvider.overrideWith(_SignedIn.new),
+            credentialStoreProvider.overrideWithValue(_EmptyCredentialStore()),
             windowsFontLibraryProvider.overrideWithValue(library),
           ],
           child: const NeuBetterApp(),
@@ -161,6 +173,7 @@ void main() {
         overrides: [
           appSettingsProvider.overrideWith((_) => controller),
           authControllerProvider.overrideWith(_SignedIn.new),
+          credentialStoreProvider.overrideWithValue(_EmptyCredentialStore()),
           timetableDataProvider.overrideWith(
             (_) => const TimetableData(
               termName: '测试学期',

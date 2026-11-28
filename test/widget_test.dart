@@ -1,3 +1,5 @@
+import 'package:flutter/services.dart';
+
 import 'dart:convert';
 import 'dart:io';
 
@@ -76,6 +78,18 @@ class _TestCasClient implements CasClient {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    const secureStorage = MethodChannel(
+      'plugins.it_nomads.com/flutter_secure_storage',
+    );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(secureStorage, (_) async => null);
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(secureStorage, null),
+    );
+  });
   testWidgets('M1 gate opens on the login page without a saved session', (
     tester,
   ) async {
